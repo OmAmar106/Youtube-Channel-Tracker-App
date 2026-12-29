@@ -51,7 +51,7 @@ jobs:
           mkdir -p "$PKG/usr/share/icons/hicolor/256x256/apps"
 
           cp youtube-channel-tracker "$PKG/usr/bin/"
-          cp cmd/youtube-channel-tracker/icon.png \
+          cp internal/ui/icon.png \
             "$PKG/usr/share/icons/hicolor/256x256/apps/youtube-channel-tracker.png"
 
           cat > "$PKG/usr/share/applications/youtube-channel-tracker.desktop" <<'EOF'

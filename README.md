@@ -11,7 +11,9 @@ Native desktop YouTube channel video tracker for Ubuntu. Track your subscribed Y
 - Native Linux desktop UI built with [Fyne](https://fyne.io)
 - Packaged as a `.deb` via GitHub Actions releases
 
-## Screenshots
+## Screenshot
+
+<img width="1181" height="794" alt="image" src="https://github.com/user-attachments/assets/565f3f09-7ebc-49dc-95cc-6ab7b4648422" />
 
 ## Requirements
 

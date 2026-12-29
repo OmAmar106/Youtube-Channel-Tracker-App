@@ -35,23 +35,40 @@ type Manager struct {
 	cancel context.CancelFunc
 	sem    chan struct{}
 
-	mu     sync.Mutex
-	active map[int64]bool
-	subs   map[int]func(Event)
-	nextID int
+	mu        sync.Mutex
+	active    map[int64]bool
+	subs      map[int]func(Event)
+	nextID    int
+	maxVideos int
 }
 
 func New(s *store.Store, src ytsource.VideoSource) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{
-		store:  s,
-		source: src,
-		ctx:    ctx,
-		cancel: cancel,
-		sem:    make(chan struct{}, 3),
-		active: make(map[int64]bool),
-		subs:   make(map[int]func(Event)),
+		store:     s,
+		source:    src,
+		ctx:       ctx,
+		cancel:    cancel,
+		sem:       make(chan struct{}, 3),
+		active:    make(map[int64]bool),
+		subs:      make(map[int]func(Event)),
+		maxVideos: 30,
 	}
+}
+
+func (m *Manager) SetMaxVideos(n int) {
+	if n < 0 {
+		n = 0
+	}
+	m.mu.Lock()
+	m.maxVideos = n
+	m.mu.Unlock()
+}
+
+func (m *Manager) MaxVideos() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.maxVideos
 }
 
 func (m *Manager) Subscribe(fn func(Event)) func() {
@@ -161,7 +178,12 @@ func (m *Manager) run(channelID int64) {
 		}
 	}
 
-	items, err := m.source.FetchChannel(m.ctx, ch.URL, func(n int) {
+	known, err := m.store.KnownIDs(ch.ID)
+	if err != nil {
+		finish(Event{ChannelID: ch.ID, ChannelName: ch.Name, Phase: PhaseError, Err: err})
+		return
+	}
+	items, err := m.source.FetchRecent(m.ctx, ch.URL, func(id string) bool { return known[id] }, m.MaxVideos(), func(n int) {
 		if n == 1 || n%10 == 0 {
 			m.publish(Event{ChannelID: ch.ID, ChannelName: ch.Name, Phase: PhaseProgress, Count: n})
 		}
@@ -184,9 +206,15 @@ func (m *Manager) run(channelID int64) {
 			CreatedAt:   time.Now(),
 		})
 	}
-	if _, err := m.store.UpsertVideos(ch.ID, videos); err != nil {
-		finish(Event{ChannelID: ch.ID, ChannelName: ch.Name, Phase: PhaseError, Err: err})
-		return
+	if len(videos) > 0 {
+		if err := m.store.ShiftPositions(ch.ID, len(videos)); err != nil {
+			finish(Event{ChannelID: ch.ID, ChannelName: ch.Name, Phase: PhaseError, Err: err})
+			return
+		}
+		if _, err := m.store.UpsertVideos(ch.ID, videos); err != nil {
+			finish(Event{ChannelID: ch.ID, ChannelName: ch.Name, Phase: PhaseError, Err: err})
+			return
+		}
 	}
 	now := time.Now()
 	if err := m.store.SetLastSynced(ch.ID, now); err != nil {

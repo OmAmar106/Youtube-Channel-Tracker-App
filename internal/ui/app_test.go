@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
@@ -22,6 +25,9 @@ func (stubSource) ResolveChannel(context.Context, string) (ytsource.ChannelInfo,
 	return ytsource.ChannelInfo{}, nil
 }
 func (stubSource) FetchChannel(context.Context, string, func(int)) ([]ytsource.VideoInfo, error) {
+	return nil, nil
+}
+func (stubSource) FetchRecent(context.Context, string, func(string) bool, int, func(int)) ([]ytsource.VideoInfo, error) {
 	return nil, nil
 }
 
@@ -109,5 +115,48 @@ func TestSidebarSelectionFiltersList(t *testing.T) {
 	selectItem(true, 0)
 	if !a.sel.watched || a.sel.channelID != nil || len(a.videos) != 1 {
 		t.Fatalf("all watched: sel=%+v videos=%+v", a.sel, a.videos)
+	}
+
+	a.limitEntry.SetText("15")
+	if a.syncMgr.MaxVideos() != 15 {
+		t.Fatalf("manager limit not updated: %d", a.syncMgr.MaxVideos())
+	}
+	val, err := s.GetSetting(store.SettingMaxVideosPerSync, "")
+	if err != nil || val != "15" {
+		t.Fatalf("limit setting not saved: %q err=%v", val, err)
+	}
+
+	a.setSyncStatus("ERROR: unable to download api page\n  Retrying...\r\n  detail")
+	if got := a.syncStatus.Text; strings.ContainsAny(got, "\r\n") || !strings.Contains(got, "Retrying... detail") {
+		t.Fatalf("status not flattened: %q", got)
+	}
+}
+
+type iconRecordingApp struct {
+	fyne.App
+	icon fyne.Resource
+}
+
+func (a *iconRecordingApp) SetIcon(r fyne.Resource) {
+	a.icon = r
+}
+
+func TestAppIconUsesEmbeddedLogo(t *testing.T) {
+	if !bytes.HasPrefix(appIconBytes, []byte("\x89PNG\r\n\x1a\n")) {
+		t.Fatal("embedded app icon is not a PNG")
+	}
+	fyneApp := &iconRecordingApp{App: test.NewApp()}
+	s, err := store.Open(filepath.Join(t.TempDir(), "tracker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	mgr := syncmgr.New(s, stubSource{})
+	defer mgr.Stop()
+	if _, err := New(fyneApp, s, mgr, &ytsource.YtDlpSource{}, thumbnail.New(t.TempDir()), "yt-dlp"); err != nil {
+		t.Fatal(err)
+	}
+	if fyneApp.icon == nil || !bytes.Equal(fyneApp.icon.Content(), appIconBytes) {
+		t.Fatalf("app icon not set to embedded logo: %v", fyneApp.icon)
 	}
 }

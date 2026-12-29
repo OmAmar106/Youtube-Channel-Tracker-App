@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -24,6 +25,11 @@ import (
 	"youtube-channel-tracker/internal/ytsource"
 )
 
+//go:embed icon.png
+var appIconBytes []byte
+
+var appIcon = fyne.NewStaticResource("icon.png", appIconBytes)
+
 type selection struct {
 	watched   bool
 	channelID *int64
@@ -42,6 +48,7 @@ type App struct {
 	channels   []model.Channel
 	videos     []model.Video
 	markOnOpen bool
+	maxVideos  int
 
 	sidebarItems   []sidebarItem
 	sidebarGuard   bool
@@ -49,6 +56,7 @@ type App struct {
 	sidebarPanel   fyne.CanvasObject
 	sidebarToggle  *widget.Button
 	sidebarList    *widget.List
+	limitEntry     *widget.Entry
 	videoList      *widget.List
 	search         *widget.Entry
 	viewLabel      *widget.Label
@@ -76,7 +84,19 @@ func New(fyneApp fyne.App, s *store.Store, mgr *syncmgr.Manager, src *ytsource.Y
 		return nil, err
 	}
 	a.markOnOpen = v == "true"
+	limit, err := s.GetSetting(store.SettingMaxVideosPerSync, "30")
+	if err != nil {
+		return nil, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(limit))
+	if err != nil || n < 0 {
+		n = 30
+	}
+	mgr.SetMaxVideos(n)
+	a.maxVideos = n
 	a.sidebarVisible = true
+	fyneApp.SetIcon(appIcon)
+	a.window.SetIcon(appIcon)
 	a.window.Resize(fyne.NewSize(1180, 760))
 	a.window.CenterOnScreen()
 	a.buildUI()
@@ -130,6 +150,18 @@ func (a *App) buildUI() {
 	a.search.SetPlaceHolder("Search titles...")
 	a.search.OnChanged = func(string) { a.refresh() }
 
+	a.limitEntry = widget.NewEntry()
+	a.limitEntry.SetText(strconv.Itoa(a.maxVideos))
+	a.limitEntry.OnChanged = func(text string) {
+		n, err := strconv.Atoi(strings.TrimSpace(text))
+		if err != nil || n < 0 {
+			return
+		}
+		a.maxVideos = n
+		a.syncMgr.SetMaxVideos(n)
+		_ = a.store.SetSetting(store.SettingMaxVideosPerSync, strconv.Itoa(n))
+	}
+
 	a.viewLabel = widget.NewLabel("")
 	a.viewLabel.TextStyle = fyne.TextStyle{Bold: true}
 	a.viewLabel.Truncation = fyne.TextTruncateClip
@@ -153,11 +185,14 @@ func (a *App) buildUI() {
 	title := widget.NewLabel("YouTube Channel Tracker")
 	title.TextStyle = fyne.TextStyle{Bold: true}
 	title.Truncation = fyne.TextTruncateClip
-	headerRow := container.NewBorder(nil, nil, container.NewHBox(a.sidebarToggle, title), a.lastSync, a.syncStatus)
+	headerRow := container.NewBorder(nil, nil, container.NewHBox(a.sidebarToggle, title), a.lastSync, nil)
 
 	buttonBar := container.NewGridWithColumns(5, addBtn, a.syncBtn, a.syncAllBtn, a.deleteBtn, settingsBtn)
-	searchBox := container.NewGridWrap(fyne.NewSize(240, a.search.MinSize().Height), a.search)
-	filterBar := container.NewBorder(nil, nil, nil, searchBox, a.status)
+	limitBox := container.NewGridWrap(fyne.NewSize(56, a.limitEntry.MinSize().Height), a.limitEntry)
+	limitControls := container.NewHBox(widget.NewLabel("Check latest"), limitBox)
+	searchBox := container.NewGridWrap(fyne.NewSize(220, a.search.MinSize().Height), a.search)
+	filterBar := container.NewBorder(nil, nil, nil, container.NewHBox(limitControls, searchBox), a.status)
+	statusRow := container.NewBorder(nil, nil, nil, nil, a.syncStatus)
 
 	a.videoList = widget.NewList(
 		func() int { return len(a.videos) },
@@ -179,7 +214,7 @@ func (a *App) buildUI() {
 	sidebarScroll := container.NewPadded(container.NewBorder(nil, nil, nil, nil, a.sidebarList, spacer))
 	a.sidebarPanel = container.NewStack(sidebarBg, sidebarScroll)
 	listPanel := container.NewPadded(container.NewBorder(a.viewLabel, nil, nil, nil, a.videoList))
-	top := container.NewPadded(container.NewVBox(headerRow, buttonBar, filterBar, a.progress))
+	top := container.NewPadded(container.NewVBox(headerRow, buttonBar, filterBar, statusRow, a.progress))
 	content := container.NewBorder(top, nil, a.sidebarPanel, nil, listPanel)
 	a.window.SetContent(content)
 }
@@ -211,17 +246,17 @@ func (a *App) subscribeSync() {
 			case syncmgr.PhaseStarted:
 				a.progress.Show()
 				a.progress.Start()
-				a.syncStatus.SetText("Syncing " + e.ChannelName)
+				a.setSyncStatus("Syncing " + e.ChannelName)
 			case syncmgr.PhaseProgress:
-				a.syncStatus.SetText(fmt.Sprintf("Syncing %s (%d videos)", e.ChannelName, e.Count))
+				a.setSyncStatus(fmt.Sprintf("Syncing %s (%d videos)", e.ChannelName, e.Count))
 			case syncmgr.PhaseDone:
 				if e.Count == 0 {
-					a.syncStatus.SetText("Synced " + e.ChannelName + ": 0 videos (check yt-dlp version)")
+					a.setSyncStatus("Synced " + e.ChannelName + ": 0 videos (check yt-dlp version)")
 				} else {
-					a.syncStatus.SetText(fmt.Sprintf("Synced %s: %d videos", e.ChannelName, e.Count))
+					a.setSyncStatus(fmt.Sprintf("Synced %s: %d videos", e.ChannelName, e.Count))
 				}
 			case syncmgr.PhaseError:
-				a.syncStatus.SetText("Sync failed (" + e.ChannelName + "): " + e.Err.Error())
+				a.setSyncStatus("Sync failed (" + e.ChannelName + "): " + e.Err.Error())
 			}
 			if e.Phase == syncmgr.PhaseDone || e.Phase == syncmgr.PhaseError {
 				if a.syncMgr.ActiveCount() == 0 {
@@ -300,7 +335,7 @@ func (a *App) sidebarItemIndex() int {
 func (a *App) refresh() {
 	channels, err := a.store.ListChannels()
 	if err != nil {
-		a.syncStatus.SetText("Database error: " + err.Error())
+		a.setSyncStatus("Database error: " + err.Error())
 		return
 	}
 	a.channels = channels
@@ -312,7 +347,7 @@ func (a *App) refresh() {
 	}
 	videos, err := a.store.ListVideos(q)
 	if err != nil {
-		a.syncStatus.SetText("Database error: " + err.Error())
+		a.setSyncStatus("Database error: " + err.Error())
 		return
 	}
 	a.videos = videos
@@ -373,6 +408,20 @@ func setEnabled(b *widget.Button, enabled bool) {
 	}
 }
 
+func (a *App) setSyncStatus(msg string) {
+	a.syncStatus.SetText(oneLine(msg))
+}
+
+func oneLine(s string) string {
+	s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(s)
+	s = strings.Join(strings.Fields(s), " ")
+	const max = 160
+	if len(s) > max {
+		return s[:max] + "…"
+	}
+	return s
+}
+
 func (a *App) channelName(id int64) string {
 	for _, ch := range a.channels {
 		if ch.ID == id {
@@ -398,7 +447,7 @@ func (a *App) syncAll() {
 
 func (a *App) setWatched(id int64, watched bool) {
 	if err := a.store.SetWatched(id, watched); err != nil {
-		a.syncStatus.SetText("Database error: " + err.Error())
+		a.setSyncStatus("Database error: " + err.Error())
 		return
 	}
 	a.refresh()
@@ -446,7 +495,7 @@ func (a *App) showAddChannel() {
 						return
 					}
 					a.refresh()
-					a.syncStatus.SetText("Channel added. Click Sync to fetch its videos.")
+					a.setSyncStatus("Channel added. Click Sync to fetch its videos.")
 				})
 			}()
 		}, a.window)

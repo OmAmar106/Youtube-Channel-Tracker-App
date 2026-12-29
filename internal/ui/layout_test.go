@@ -24,6 +24,9 @@ func (layoutSource) ResolveChannel(context.Context, string) (ytsource.ChannelInf
 func (layoutSource) FetchChannel(context.Context, string, func(int)) ([]ytsource.VideoInfo, error) {
 	return nil, nil
 }
+func (layoutSource) FetchRecent(context.Context, string, func(string) bool, int, func(int)) ([]ytsource.VideoInfo, error) {
+	return nil, nil
+}
 
 func TestToolbarButtonsFit(t *testing.T) {
 	fyneApp := test.NewApp()
@@ -63,7 +66,7 @@ func TestToolbarButtonsFit(t *testing.T) {
 		}
 	}
 
-	progress := top.Objects[3].(*widget.ProgressBarInfinite)
+	progress := top.Objects[4].(*widget.ProgressBarInfinite)
 	if progress.Visible() || progress.Running() {
 		t.Fatal("progress bar should be hidden when idle")
 	}

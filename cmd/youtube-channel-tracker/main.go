@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
 	"fyne.io/fyne/v2/app"
 
 	"youtube-channel-tracker/internal/store"

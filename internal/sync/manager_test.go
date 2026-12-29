@@ -22,12 +22,27 @@ func (f *fakeSource) ResolveChannel(context.Context, string) (ytsource.ChannelIn
 }
 
 func (f *fakeSource) FetchChannel(_ context.Context, _ string, onItem func(int)) ([]ytsource.VideoInfo, error) {
-	for i := range f.videos {
+	return f.FetchRecent(context.Background(), "", nil, 0, onItem)
+}
+
+func (f *fakeSource) FetchRecent(_ context.Context, _ string, known func(string) bool, max int, onItem func(int)) ([]ytsource.VideoInfo, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []ytsource.VideoInfo
+	for _, v := range f.videos {
+		if known != nil && known(v.YouTubeID) {
+			break
+		}
+		out = append(out, v)
 		if onItem != nil {
-			onItem(i + 1)
+			onItem(len(out))
+		}
+		if max > 0 && len(out) >= max {
+			break
 		}
 	}
-	return f.videos, f.err
+	return out, nil
 }
 
 func TestManagerSync(t *testing.T) {
@@ -73,19 +88,22 @@ func TestManagerSync(t *testing.T) {
 			}
 		}
 	}
-	src.videos[0].Title = "A Updated"
+	src.videos = append([]ytsource.VideoInfo{{YouTubeID: "c", Title: "C", PublishedAt: time.Unix(300, 0)}}, src.videos...)
 	if !m.Sync(ch.ID) {
 		t.Fatal("expected second sync to start")
 	}
 	waitDone(t, events)
 	videos, err = s.ListVideos(model.VideoQuery{})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(videos) != 3 {
+		t.Fatalf("videos after incremental sync: %d err=%v", len(videos), err)
+	}
+	if videos[0].YouTubeID != "c" || videos[1].YouTubeID != "a" || videos[2].YouTubeID != "b" {
+		t.Fatalf("unexpected order after position shift: %+v", videos)
 	}
 	for _, v := range videos {
 		if v.YouTubeID == "a" {
-			if v.Title != "A Updated" || v.WatchedAt == nil {
-				t.Fatalf("sync did not preserve state or update title: %+v", v)
+			if v.WatchedAt == nil {
+				t.Fatalf("sync did not preserve watched state: %+v", v)
 			}
 		}
 	}

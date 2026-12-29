@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/url"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ type VideoInfo struct {
 type VideoSource interface {
 	ResolveChannel(ctx context.Context, rawURL string) (ChannelInfo, error)
 	FetchChannel(ctx context.Context, rawURL string, onItem func(int)) ([]VideoInfo, error)
+	FetchRecent(ctx context.Context, rawURL string, known func(string) bool, max int, onItem func(int)) ([]VideoInfo, error)
 }
 
 type YtDlpSource struct {
@@ -109,13 +111,23 @@ func avatarFromThumbnails(thumbs []thumbnailEntry) string {
 }
 
 func (s *YtDlpSource) FetchChannel(ctx context.Context, rawURL string, onItem func(int)) ([]VideoInfo, error) {
+	return s.FetchRecent(ctx, rawURL, nil, 0, onItem)
+}
+
+func (s *YtDlpSource) FetchRecent(ctx context.Context, rawURL string, known func(string) bool, max int, onItem func(int)) ([]VideoInfo, error) {
 	target, err := NormalizeURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, s.bin(),
-		"--flat-playlist", "--dump-json", "--skip-download",
-		"--no-warnings", "--lazy-playlist", target)
+	args := []string{"--flat-playlist", "--dump-json", "--skip-download", "--no-warnings", "--lazy-playlist"}
+	if max > 0 {
+		args = append(args, "--playlist-end", strconv.Itoa(max))
+	}
+	args = append(args, target)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, s.bin(), args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -128,16 +140,21 @@ func (s *YtDlpSource) FetchChannel(ctx context.Context, rawURL string, onItem fu
 	dec := json.NewDecoder(bufio.NewReaderSize(stdout, 64*1024))
 	var videos []VideoInfo
 	var decodeErr error
+	stopped := false
 	for {
 		var entry singleJSON
 		if err := dec.Decode(&entry); err != nil {
-			if !errors.Is(err, io.EOF) {
+			if !errors.Is(err, io.EOF) && !stopped && !errors.Is(err, context.Canceled) {
 				decodeErr = fmt.Errorf("parse yt-dlp video: %w", err)
 			}
 			break
 		}
 		if entry.ID == "" {
 			continue
+		}
+		if known != nil && known(entry.ID) {
+			stopped = true
+			break
 		}
 		videos = append(videos, VideoInfo{
 			YouTubeID:   entry.ID,
@@ -148,12 +165,19 @@ func (s *YtDlpSource) FetchChannel(ctx context.Context, rawURL string, onItem fu
 		if onItem != nil {
 			onItem(len(videos))
 		}
+		if max > 0 && len(videos) >= max {
+			stopped = true
+			break
+		}
+	}
+	if stopped {
+		cancel()
 	}
 	waitErr := cmd.Wait()
 	if decodeErr != nil {
 		return nil, decodeErr
 	}
-	if waitErr != nil {
+	if waitErr != nil && !stopped && !errors.Is(runCtx.Err(), context.Canceled) {
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
 			return nil, fmt.Errorf("yt-dlp fetch channel: %w", waitErr)

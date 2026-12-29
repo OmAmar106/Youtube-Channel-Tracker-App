@@ -68,3 +68,25 @@ echo '{"id":"vid2","title":"Two","duration":45,"upload_date":"20240102"}'
 		t.Fatal("missing publish date should return zero time")
 	}
 }
+
+func TestFetchRecentStopsAtKnownAndMax(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "yt-dlp")
+	body := `#!/bin/sh
+for i in 1 2 3 4 5; do
+  printf '{"id":"v%s","title":"Video %s","duration":10}\n' "$i" "$i"
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := &YtDlpSource{Binary: script}
+
+	limited, err := src.FetchRecent(context.Background(), "@fake", nil, 2, nil)
+	if err != nil || len(limited) != 2 || limited[0].YouTubeID != "v1" || limited[1].YouTubeID != "v2" {
+		t.Fatalf("max limit: %+v err=%v", limited, err)
+	}
+	incremental, err := src.FetchRecent(context.Background(), "@fake", func(id string) bool { return id == "v3" }, 0, nil)
+	if err != nil || len(incremental) != 2 || incremental[1].YouTubeID != "v2" {
+		t.Fatalf("known stop: %+v err=%v", incremental, err)
+	}
+}

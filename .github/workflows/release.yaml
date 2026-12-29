@@ -1,0 +1,84 @@
+
+name: Release Ubuntu App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            gcc \
+            libgl1-mesa-dev \
+            xorg-dev \
+            libwayland-dev \
+            libxkbcommon-dev
+
+      - name: Build application
+        run: |
+          go build -trimpath -ldflags="-s -w" \
+            -o youtube-channel-tracker \
+            ./cmd/youtube-channel-tracker
+
+      - name: Create Debian package
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          PKG="youtube-channel-tracker_${VERSION}_amd64"
+          mkdir -p "$PKG/DEBIAN"
+          mkdir -p "$PKG/usr/bin"
+          mkdir -p "$PKG/usr/share/applications"
+          mkdir -p "$PKG/usr/share/icons/hicolor/256x256/apps"
+
+          cp youtube-channel-tracker "$PKG/usr/bin/"
+          cp cmd/youtube-channel-tracker/icon.png \
+            "$PKG/usr/share/icons/hicolor/256x256/apps/youtube-channel-tracker.png"
+
+          cat > "$PKG/usr/share/applications/youtube-channel-tracker.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=YouTube Channel Tracker
+          Exec=youtube-channel-tracker
+          Icon=youtube-channel-tracker
+          Categories=AudioVideo;Network;
+          Terminal=false
+          EOF
+
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: youtube-channel-tracker
+          Version: ${VERSION}
+          Architecture: amd64
+          Maintainer: Om Amar
+          Description: Track YouTube channels and watched videos
+          Depends: libgl1, libx11-6, libxcursor1, libxrandr2, libxinerama1, libxi6, libxxf86vm1
+          EOF
+
+          dpkg-deb --build "$PKG"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: YouTube Channel Tracker ${{ github.ref_name }}
+          generate_release_notes: true
+          files: youtube-channel-tracker_*_amd64.deb

@@ -1,0 +1,11 @@
+[Details]
+Name = "YouTube Channel Tracker"
+ID = "com.github.omamar.youtube-channel-tracker"
+Icon = "icon.png"
+Version = "1.0.0"
+Build = 1
+
+[LinuxAndBSD]
+GenericName = "YouTube Channel Tracker"
+Categories = ["AudioVideo", "Network"]
+Comment = "Track YouTube channels and watched videos"

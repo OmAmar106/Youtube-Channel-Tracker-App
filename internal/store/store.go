@@ -17,6 +17,7 @@ import (
 const (
 	SettingMarkWatchedOnOpen = "mark_watched_on_open"
 	SettingYtDlpBinary       = "ytdlp_binary"
+	SettingMaxVideosPerSync  = "max_videos_per_sync"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -230,6 +231,31 @@ func (s *Store) SetLastSynced(id int64, t time.Time) error {
 
 func (s *Store) SetChannelAvatar(id int64, url string) error {
 	_, err := s.db.Exec("UPDATE channels SET avatar_url = ? WHERE id = ?", url, id)
+	return err
+}
+
+func (s *Store) KnownIDs(channelID int64) (map[string]bool, error) {
+	rows, err := s.db.Query("SELECT youtube_id FROM videos WHERE channel_id = ?", channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
+
+func (s *Store) ShiftPositions(channelID int64, delta int) error {
+	if delta == 0 {
+		return nil
+	}
+	_, err := s.db.Exec("UPDATE videos SET position = position + ? WHERE channel_id = ?", delta, channelID)
 	return err
 }
 

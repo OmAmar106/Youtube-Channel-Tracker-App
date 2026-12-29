@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS channels (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
 	url TEXT NOT NULL UNIQUE,
+	avatar_url TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	last_synced_at INTEGER
 );
@@ -70,6 +71,7 @@ CREATE TABLE IF NOT EXISTS videos (
 	channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
 	youtube_id TEXT NOT NULL,
 	title TEXT NOT NULL,
+	position INTEGER NOT NULL DEFAULT 0,
 	published_at INTEGER NOT NULL,
 	duration INTEGER NOT NULL DEFAULT 0,
 	thumbnail_path TEXT NOT NULL DEFAULT '',
@@ -87,7 +89,40 @@ CREATE TABLE IF NOT EXISTS settings (
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	for _, col := range []struct{ table, name, def string }{
+		{"channels", "avatar_url", "TEXT NOT NULL DEFAULT ''"},
+		{"videos", "position", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := s.addColumnIfMissing(col.table, col.name, col.def); err != nil {
+			return fmt.Errorf("migrate %s.%s: %w", col.table, col.name, err)
+		}
+	}
 	return nil
+}
+
+func (s *Store) addColumnIfMissing(table, name, def string) error {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var colName, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if colName == name {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + def)
+	return err
 }
 
 func timePtr(n sql.NullInt64) *time.Time {
@@ -119,7 +154,7 @@ func (s *Store) AddChannel(name, url string) (model.Channel, error) {
 
 func (s *Store) GetChannel(id int64) (model.Channel, error) {
 	row := s.db.QueryRow(`
-SELECT c.id, c.name, c.url, c.created_at, c.last_synced_at,
+SELECT c.id, c.name, c.url, c.avatar_url, c.created_at, c.last_synced_at,
        COALESCE(SUM(CASE WHEN v.watched_at IS NULL THEN 1 ELSE 0 END), 0),
        COALESCE(SUM(CASE WHEN v.watched_at IS NOT NULL THEN 1 ELSE 0 END), 0)
 FROM channels c
@@ -131,7 +166,7 @@ GROUP BY c.id`, id)
 
 func (s *Store) ListChannels() ([]model.Channel, error) {
 	rows, err := s.db.Query(`
-SELECT c.id, c.name, c.url, c.created_at, c.last_synced_at,
+SELECT c.id, c.name, c.url, c.avatar_url, c.created_at, c.last_synced_at,
        COALESCE(SUM(CASE WHEN v.watched_at IS NULL THEN 1 ELSE 0 END), 0),
        COALESCE(SUM(CASE WHEN v.watched_at IS NOT NULL THEN 1 ELSE 0 END), 0)
 FROM channels c
@@ -161,7 +196,7 @@ func scanChannel(row scanner) (model.Channel, error) {
 	var ch model.Channel
 	var created int64
 	var synced sql.NullInt64
-	err := row.Scan(&ch.ID, &ch.Name, &ch.URL, &created, &synced, &ch.UnwatchedCount, &ch.WatchedCount)
+	err := row.Scan(&ch.ID, &ch.Name, &ch.URL, &ch.AvatarURL, &created, &synced, &ch.UnwatchedCount, &ch.WatchedCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Channel{}, ErrNotFound
 	}
@@ -193,6 +228,11 @@ func (s *Store) SetLastSynced(id int64, t time.Time) error {
 	return err
 }
 
+func (s *Store) SetChannelAvatar(id int64, url string) error {
+	_, err := s.db.Exec("UPDATE channels SET avatar_url = ? WHERE id = ?", url, id)
+	return err
+}
+
 func (s *Store) UpsertVideos(channelID int64, videos []model.Video) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -200,23 +240,24 @@ func (s *Store) UpsertVideos(channelID int64, videos []model.Video) (int, error)
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`
-INSERT INTO videos (channel_id, youtube_id, title, published_at, duration, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO videos (channel_id, youtube_id, title, position, published_at, duration, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(channel_id, youtube_id) DO UPDATE SET
 	title = excluded.title,
-	published_at = excluded.published_at,
+	position = excluded.position,
+	published_at = CASE WHEN excluded.published_at > 0 THEN excluded.published_at ELSE videos.published_at END,
 	duration = excluded.duration`)
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
 	now := time.Now().Unix()
-	for _, v := range videos {
+	for i, v := range videos {
 		pub := v.PublishedAt.Unix()
 		if pub <= 0 {
-			pub = now
+			pub = 0
 		}
-		if _, err := stmt.Exec(channelID, v.YouTubeID, v.Title, pub, v.Duration, now); err != nil {
+		if _, err := stmt.Exec(channelID, v.YouTubeID, v.Title, i+1, pub, v.Duration, now); err != nil {
 			return 0, err
 		}
 	}
@@ -245,14 +286,14 @@ func (s *Store) ListVideos(q model.VideoQuery) ([]model.Video, error) {
 		args = append(args, q.Search)
 	}
 	query := `
-SELECT v.id, v.channel_id, v.youtube_id, v.title, v.published_at, v.duration,
+SELECT v.id, v.channel_id, v.youtube_id, v.title, v.position, v.published_at, v.duration,
        v.thumbnail_path, v.watched_at, v.created_at, c.name
 FROM videos v
 JOIN channels c ON c.id = v.channel_id`
 	if len(conds) > 0 {
 		query += " WHERE " + strings.Join(conds, " AND ")
 	}
-	query += " ORDER BY v.published_at DESC, v.id DESC"
+	query += " ORDER BY CASE WHEN v.position = 0 THEN 1 ELSE 0 END, v.position ASC, v.published_at DESC, v.id DESC"
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -264,11 +305,13 @@ JOIN channels c ON c.id = v.channel_id`
 		var pub, created int64
 		var watched sql.NullInt64
 		var channelName string
-		if err := rows.Scan(&v.ID, &v.ChannelID, &v.YouTubeID, &v.Title, &pub, &v.Duration,
+		if err := rows.Scan(&v.ID, &v.ChannelID, &v.YouTubeID, &v.Title, &v.Position, &pub, &v.Duration,
 			&v.ThumbnailPath, &watched, &created, &channelName); err != nil {
 			return nil, err
 		}
-		v.PublishedAt = time.Unix(pub, 0)
+		if pub > 0 {
+			v.PublishedAt = time.Unix(pub, 0)
+		}
 		v.CreatedAt = time.Unix(created, 0)
 		v.WatchedAt = timePtr(watched)
 		out = append(out, v)

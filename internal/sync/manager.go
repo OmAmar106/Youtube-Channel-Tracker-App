@@ -155,6 +155,11 @@ func (m *Manager) run(channelID int64) {
 		return
 	}
 	m.publish(Event{ChannelID: ch.ID, ChannelName: ch.Name, Phase: PhaseStarted})
+	if ch.AvatarURL == "" {
+		if info, err := m.source.ResolveChannel(m.ctx, ch.URL); err == nil && info.AvatarURL != "" {
+			_ = m.store.SetChannelAvatar(ch.ID, info.AvatarURL)
+		}
+	}
 
 	items, err := m.source.FetchChannel(m.ctx, ch.URL, func(n int) {
 		if n == 1 || n%10 == 0 {

@@ -36,7 +36,7 @@ func TestYtDlpSourceWithFakeBinary(t *testing.T) {
 for arg in "$@"; do
   case "$arg" in
     --dump-single-json)
-      echo '{"channel":"Fake Channel","channel_id":"UCfake"}'
+      echo '{"channel":"Fake Channel","channel_id":"UCfake","thumbnails":[{"url":"https://yt3.googleusercontent.com/abc=w1060-fcrop64=1"}]}'
       exit 0
       ;;
   esac
@@ -49,7 +49,8 @@ echo '{"id":"vid2","title":"Two","duration":45,"upload_date":"20240102"}'
 	}
 	src := &YtDlpSource{Binary: script}
 	info, err := src.ResolveChannel(context.Background(), "@fake")
-	if err != nil || info.Name != "Fake Channel" || info.URL != "https://www.youtube.com/@fake/videos" {
+	if err != nil || info.Name != "Fake Channel" || info.URL != "https://www.youtube.com/@fake/videos" ||
+		info.AvatarURL != "https://yt3.googleusercontent.com/abc=s88-c-k-c0x00ffffff-no-rj" {
 		t.Fatalf("resolve: %+v err=%v", info, err)
 	}
 	count := 0
@@ -62,5 +63,8 @@ echo '{"id":"vid2","title":"Two","duration":45,"upload_date":"20240102"}'
 	}
 	if videos[1].YouTubeID != "vid2" || videos[1].PublishedAt.Format("20060102") != "20240102" {
 		t.Fatalf("second video: %+v", videos[1])
+	}
+	if !parsePublishTime(singleJSON{}).IsZero() {
+		t.Fatal("missing publish date should return zero time")
 	}
 }

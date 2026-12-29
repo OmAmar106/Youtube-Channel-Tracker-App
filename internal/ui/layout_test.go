@@ -42,15 +42,16 @@ func TestToolbarButtonsFit(t *testing.T) {
 		thumbs:  thumbnail.New(t.TempDir()),
 	}
 	a.buildUI()
-	a.sidebar.OpenAllBranches()
+	a.refresh()
 
-	min := a.window.Content().MinSize()
-	top := a.window.Content().(*fyne.Container).Objects[1].(*fyne.Container)
-	for _, width := range []float32{min.Width, 1100} {
-		size := fyne.NewSize(width, 720)
+	content := a.window.Content().(*fyne.Container)
+	top := content.Objects[1].(*fyne.Container).Objects[0].(*fyne.Container)
+	min := content.MinSize()
+	for _, width := range []float32{min.Width, 1180} {
+		size := fyne.NewSize(width, 760)
 		a.window.Resize(size)
-		a.window.Content().Resize(size)
-		bar := top.Objects[0].(*fyne.Container)
+		content.Resize(size)
+		bar := top.Objects[1].(*fyne.Container)
 		for _, obj := range bar.Objects {
 			btn := obj.(*widget.Button)
 			if btn.Size().Width < btn.MinSize().Width {
@@ -62,17 +63,31 @@ func TestToolbarButtonsFit(t *testing.T) {
 		}
 	}
 
-	progress := top.Objects[2].(*widget.ProgressBarInfinite)
+	progress := top.Objects[3].(*widget.ProgressBarInfinite)
 	if progress.Visible() || progress.Running() {
 		t.Fatal("progress bar should be hidden when idle")
 	}
 
-	sidebarBox := a.window.Content().(*fyne.Container).Objects[2]
-	if sidebarBox.Size().Width < 280 {
+	sidebarBox := content.Objects[2]
+	if sidebarBox.Size().Width < 300 {
 		t.Fatalf("sidebar too narrow: %v", sidebarBox.Size())
 	}
-	if a.sidebar.Size().Width < 200 {
-		t.Fatalf("tree too narrow: %v", a.sidebar.Size())
+	if a.sidebarList.Size().Width < 250 {
+		t.Fatalf("sidebar list too narrow: %v", a.sidebarList.Size())
+	}
+
+	center := content.Objects[0]
+	wide := center.Size().Width
+	a.toggleSidebar()
+	if a.sidebarPanel.Visible() {
+		t.Fatal("sidebar should be hidden after toggle")
+	}
+	if center.Position().X != 0 || center.Size().Width <= wide {
+		t.Fatalf("main content did not expand left: pos=%v size=%v (was %v)", center.Position(), center.Size().Width, wide)
+	}
+	a.toggleSidebar()
+	if !a.sidebarPanel.Visible() || center.Position().X == 0 {
+		t.Fatalf("sidebar did not restore: visible=%v pos=%v", a.sidebarPanel.Visible(), center.Position())
 	}
 
 	entry := widget.NewEntry()

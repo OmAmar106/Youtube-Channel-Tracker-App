@@ -9,24 +9,19 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"image/color"
 
 	"youtube-channel-tracker/internal/model"
 	"youtube-channel-tracker/internal/store"
 	syncmgr "youtube-channel-tracker/internal/sync"
 	"youtube-channel-tracker/internal/thumbnail"
 	"youtube-channel-tracker/internal/ytsource"
-)
-
-const (
-	rootChannels    widget.TreeNodeID = "root/channels"
-	rootWatched     widget.TreeNodeID = "root/watched"
-	uidAllUnwatched widget.TreeNodeID = "unwatched/all"
-	uidAllWatched   widget.TreeNodeID = "watched/all"
 )
 
 type selection struct {
@@ -48,16 +43,22 @@ type App struct {
 	videos     []model.Video
 	markOnOpen bool
 
-	sidebar    *widget.Tree
-	videoList  *widget.List
-	search     *widget.Entry
-	status     *widget.Label
-	syncStatus *widget.Label
-	lastSync   *widget.Label
-	progress   *widget.ProgressBarInfinite
-	syncBtn    *widget.Button
-	syncAllBtn *widget.Button
-	deleteBtn  *widget.Button
+	sidebarItems   []sidebarItem
+	sidebarGuard   bool
+	sidebarVisible bool
+	sidebarPanel   fyne.CanvasObject
+	sidebarToggle  *widget.Button
+	sidebarList    *widget.List
+	videoList      *widget.List
+	search         *widget.Entry
+	viewLabel      *widget.Label
+	status         *widget.Label
+	syncStatus     *widget.Label
+	lastSync       *widget.Label
+	progress       *widget.ProgressBarInfinite
+	syncBtn        *widget.Button
+	syncAllBtn     *widget.Button
+	deleteBtn      *widget.Button
 }
 
 func New(fyneApp fyne.App, s *store.Store, mgr *syncmgr.Manager, src *ytsource.YtDlpSource, thumbs *thumbnail.Cache, ytBinary string) (*App, error) {
@@ -75,36 +76,53 @@ func New(fyneApp fyne.App, s *store.Store, mgr *syncmgr.Manager, src *ytsource.Y
 		return nil, err
 	}
 	a.markOnOpen = v == "true"
-	a.window.Resize(fyne.NewSize(1100, 720))
+	a.sidebarVisible = true
+	a.window.Resize(fyne.NewSize(1180, 760))
+	a.window.CenterOnScreen()
 	a.buildUI()
 	a.setupShortcuts()
 	a.subscribeSync()
-	a.sidebar.OpenAllBranches()
-	a.sidebar.Select(uidAllUnwatched)
 	a.refresh()
 	return a, nil
 }
 
 func (a *App) Run() {
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		fyne.Do(func() { a.window.CenterOnScreen() })
+	}()
 	a.window.ShowAndRun()
 	a.syncMgr.Stop()
 }
 
 func (a *App) buildUI() {
-	a.sidebar = widget.NewTree(a.childUIDs, a.isBranch,
-		func(bool) fyne.CanvasObject {
-			lbl := widget.NewLabel("")
-			lbl.Truncation = fyne.TextTruncateEllipsis
-			lbl.Wrapping = fyne.TextWrapOff
-			return lbl
+	a.sidebarVisible = true
+	a.sidebarList = widget.NewList(
+		func() int { return len(a.sidebarItems) },
+		func() fyne.CanvasObject { return newSidebarRow(a.thumbs) },
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			if id >= len(a.sidebarItems) {
+				return
+			}
+			obj.(*sidebarRow).Set(a.sidebarItems[id])
 		},
-		a.updateTreeNode)
-	a.sidebar.OnSelected = func(uid widget.TreeNodeID) {
-		if a.isBranch(uid) {
-			a.sidebar.ToggleBranch(uid)
+	)
+	a.sidebarList.OnSelected = func(id widget.ListItemID) {
+		if a.sidebarGuard || id >= len(a.sidebarItems) {
 			return
 		}
-		a.sel = parseUID(uid)
+		item := a.sidebarItems[id]
+		if item.kind == "section" {
+			a.sidebarGuard = true
+			a.sidebarList.Unselect(id)
+			a.sidebarGuard = false
+			return
+		}
+		a.sel = selection{watched: item.watched}
+		if item.channelID != 0 {
+			chID := item.channelID
+			a.sel.channelID = &chID
+		}
 		a.refresh()
 	}
 
@@ -112,12 +130,15 @@ func (a *App) buildUI() {
 	a.search.SetPlaceHolder("Search titles...")
 	a.search.OnChanged = func(string) { a.refresh() }
 
+	a.viewLabel = widget.NewLabel("")
+	a.viewLabel.TextStyle = fyne.TextStyle{Bold: true}
+	a.viewLabel.Truncation = fyne.TextTruncateClip
 	a.status = widget.NewLabel("")
-	a.status.Truncation = fyne.TextTruncateEllipsis
+	a.status.Truncation = fyne.TextTruncateClip
 	a.syncStatus = widget.NewLabel("")
-	a.syncStatus.Truncation = fyne.TextTruncateEllipsis
+	a.syncStatus.Truncation = fyne.TextTruncateClip
 	a.lastSync = widget.NewLabel("")
-	a.lastSync.Truncation = fyne.TextTruncateEllipsis
+	a.lastSync.Truncation = fyne.TextTruncateClip
 	a.progress = widget.NewProgressBarInfinite()
 	a.progress.Hide()
 
@@ -125,13 +146,18 @@ func (a *App) buildUI() {
 	a.syncBtn = widget.NewButtonWithIcon("Sync", theme.ViewRefreshIcon(), a.syncSelected)
 	a.syncAllBtn = widget.NewButtonWithIcon("Sync All", theme.ViewRefreshIcon(), a.syncAll)
 	settingsBtn := widget.NewButtonWithIcon("Settings", theme.SettingsIcon(), a.showSettings)
-	a.deleteBtn = widget.NewButtonWithIcon("Remove Channel", theme.DeleteIcon(), a.confirmDeleteChannel)
+	a.deleteBtn = widget.NewButtonWithIcon("Remove", theme.DeleteIcon(), a.confirmDeleteChannel)
 	a.deleteBtn.Importance = widget.DangerImportance
 
+	a.sidebarToggle = widget.NewButtonWithIcon("", theme.MenuIcon(), a.toggleSidebar)
+	title := widget.NewLabel("YouTube Channel Tracker")
+	title.TextStyle = fyne.TextStyle{Bold: true}
+	title.Truncation = fyne.TextTruncateClip
+	headerRow := container.NewBorder(nil, nil, container.NewHBox(a.sidebarToggle, title), a.lastSync, a.syncStatus)
+
 	buttonBar := container.NewGridWithColumns(5, addBtn, a.syncBtn, a.syncAllBtn, a.deleteBtn, settingsBtn)
-	searchBox := container.NewGridWrap(fyne.NewSize(220, a.search.MinSize().Height), a.search)
-	infoBar := container.NewBorder(nil, nil, a.status, searchBox, a.syncStatus)
-	infoRow := container.NewBorder(nil, nil, nil, a.lastSync, infoBar)
+	searchBox := container.NewGridWrap(fyne.NewSize(240, a.search.MinSize().Height), a.search)
+	filterBar := container.NewBorder(nil, nil, nil, searchBox, a.status)
 
 	a.videoList = widget.NewList(
 		func() int { return len(a.videos) },
@@ -143,29 +169,31 @@ func (a *App) buildUI() {
 				return
 			}
 			v := a.videos[id]
-			row := obj.(*videoRow)
-			row.SetVideo(v, a.channelName(v.ChannelID))
+			obj.(*videoRow).SetVideo(v, a.channelName(v.ChannelID))
 		},
 	)
 
-	sidebarScroll := container.NewBorder(widget.NewLabel("Library"), nil, nil, nil, a.sidebar)
-	content := container.NewBorder(
-		container.NewVBox(buttonBar, infoRow, a.progress),
-		nil, &minWidthBox{CanvasObject: sidebarScroll, width: 280}, nil,
-		a.videoList,
-	)
+	spacer := canvas.NewRectangle(color.Transparent)
+	spacer.SetMinSize(fyne.NewSize(300, 1))
+	sidebarBg := canvas.NewRectangle(theme.Color(theme.ColorNameHeaderBackground))
+	sidebarScroll := container.NewPadded(container.NewBorder(nil, nil, nil, nil, a.sidebarList, spacer))
+	a.sidebarPanel = container.NewStack(sidebarBg, sidebarScroll)
+	listPanel := container.NewPadded(container.NewBorder(a.viewLabel, nil, nil, nil, a.videoList))
+	top := container.NewPadded(container.NewVBox(headerRow, buttonBar, filterBar, a.progress))
+	content := container.NewBorder(top, nil, a.sidebarPanel, nil, listPanel)
 	a.window.SetContent(content)
 }
 
-type minWidthBox struct {
-	fyne.CanvasObject
-	width float32
-}
-
-func (b *minWidthBox) MinSize() fyne.Size {
-	s := b.CanvasObject.MinSize()
-	s.Width = fyne.Max(s.Width, b.width)
-	return s
+func (a *App) toggleSidebar() {
+	a.sidebarVisible = !a.sidebarVisible
+	if a.sidebarVisible {
+		a.sidebarPanel.Show()
+		a.sidebarToggle.SetIcon(theme.MenuIcon())
+	} else {
+		a.sidebarPanel.Hide()
+		a.sidebarToggle.SetIcon(theme.MenuExpandIcon())
+	}
+	a.window.Content().Refresh()
 }
 
 func (a *App) setupShortcuts() {
@@ -183,11 +211,15 @@ func (a *App) subscribeSync() {
 			case syncmgr.PhaseStarted:
 				a.progress.Show()
 				a.progress.Start()
-				a.syncStatus.SetText("Syncing " + e.ChannelName + "...")
+				a.syncStatus.SetText("Syncing " + e.ChannelName)
 			case syncmgr.PhaseProgress:
-				a.syncStatus.SetText(fmt.Sprintf("Syncing %s... (%d videos)", e.ChannelName, e.Count))
+				a.syncStatus.SetText(fmt.Sprintf("Syncing %s (%d videos)", e.ChannelName, e.Count))
 			case syncmgr.PhaseDone:
-				a.syncStatus.SetText(fmt.Sprintf("Synced %s: %d videos", e.ChannelName, e.Count))
+				if e.Count == 0 {
+					a.syncStatus.SetText("Synced " + e.ChannelName + ": 0 videos (check yt-dlp version)")
+				} else {
+					a.syncStatus.SetText(fmt.Sprintf("Synced %s: %d videos", e.ChannelName, e.Count))
+				}
 			case syncmgr.PhaseError:
 				a.syncStatus.SetText("Sync failed (" + e.ChannelName + "): " + e.Err.Error())
 			}
@@ -203,109 +235,66 @@ func (a *App) subscribeSync() {
 	})
 }
 
-func (a *App) isBranch(uid widget.TreeNodeID) bool {
-	return uid == "" || uid == rootChannels || uid == rootWatched
-}
-
-func (a *App) childUIDs(uid widget.TreeNodeID) []widget.TreeNodeID {
-	switch uid {
-	case "":
-		return []widget.TreeNodeID{rootChannels, rootWatched}
-	case rootChannels:
-		out := []widget.TreeNodeID{uidAllUnwatched}
+func (a *App) buildSidebarItems() {
+	items := []sidebarItem{{kind: "section", label: "LIBRARY"}}
+	totalUnwatched, totalWatched := 0, 0
+	for _, ch := range a.channels {
+		totalUnwatched += ch.UnwatchedCount
+		totalWatched += ch.WatchedCount
+	}
+	items = append(items,
+		sidebarItem{kind: "view", label: "All Channels", count: totalUnwatched, icon: theme.GridIcon()},
+		sidebarItem{kind: "view", watched: true, label: "All Watched", count: totalWatched, icon: theme.HistoryIcon()},
+		sidebarItem{kind: "section", label: "CHANNELS"},
+	)
+	for _, ch := range a.channels {
+		items = append(items, sidebarItem{
+			kind:      "channel",
+			channelID: ch.ID,
+			label:     ch.Name,
+			count:     ch.UnwatchedCount,
+			icon:      theme.MediaPlayIcon(),
+			avatarURL: ch.AvatarURL,
+			avatarKey: "avatar_" + strconv.FormatInt(ch.ID, 10),
+		})
+	}
+	if totalWatched > 0 {
+		items = append(items, sidebarItem{kind: "section", label: "WATCHED BY CHANNEL"})
 		for _, ch := range a.channels {
-			out = append(out, channelUID(false, ch.ID))
-		}
-		return out
-	case rootWatched:
-		out := []widget.TreeNodeID{uidAllWatched}
-		for _, ch := range a.channels {
-			if ch.WatchedCount > 0 {
-				out = append(out, channelUID(true, ch.ID))
+			if ch.WatchedCount == 0 {
+				continue
 			}
+			items = append(items, sidebarItem{
+				kind:      "channel",
+				watched:   true,
+				channelID: ch.ID,
+				label:     ch.Name,
+				count:     ch.WatchedCount,
+				icon:      theme.HistoryIcon(),
+				avatarURL: ch.AvatarURL,
+				avatarKey: "avatar_" + strconv.FormatInt(ch.ID, 10),
+			})
 		}
-		return out
-	default:
-		return nil
 	}
+	a.sidebarItems = items
 }
 
-func (a *App) updateTreeNode(uid widget.TreeNodeID, _ bool, obj fyne.CanvasObject) {
-	lbl := obj.(*widget.Label)
-	switch uid {
-	case rootChannels:
-		lbl.SetText(fmt.Sprintf("Channels (%d)", len(a.channels)))
-	case rootWatched:
-		total := 0
-		for _, ch := range a.channels {
-			total += ch.WatchedCount
+func (a *App) sidebarItemIndex() int {
+	for i, it := range a.sidebarItems {
+		if it.kind == "section" {
+			continue
 		}
-		lbl.SetText(fmt.Sprintf("Watched (%d)", total))
-	case uidAllUnwatched:
-		total := 0
-		for _, ch := range a.channels {
-			total += ch.UnwatchedCount
+		if it.watched != a.sel.watched {
+			continue
 		}
-		lbl.SetText(fmt.Sprintf("All Channels (%d)", total))
-	case uidAllWatched:
-		total := 0
-		for _, ch := range a.channels {
-			total += ch.WatchedCount
+		if a.sel.channelID == nil && it.channelID == 0 {
+			return i
 		}
-		lbl.SetText(fmt.Sprintf("All Watched (%d)", total))
-	default:
-		sel := parseUID(uid)
-		if sel.channelID == nil {
-			lbl.SetText("")
-			return
+		if a.sel.channelID != nil && it.channelID == *a.sel.channelID {
+			return i
 		}
-		for _, ch := range a.channels {
-			if ch.ID == *sel.channelID {
-				count := ch.UnwatchedCount
-				if sel.watched {
-					count = ch.WatchedCount
-				}
-				lbl.SetText(fmt.Sprintf("%s (%d)", ch.Name, count))
-				return
-			}
-		}
-		lbl.SetText("")
 	}
-}
-
-func channelUID(watched bool, id int64) widget.TreeNodeID {
-	prefix := "unwatched"
-	if watched {
-		prefix = "watched"
-	}
-	return widget.TreeNodeID(prefix + "/ch/" + strconv.FormatInt(id, 10))
-}
-
-func parseUID(uid widget.TreeNodeID) selection {
-	if uid == uidAllWatched || strings.HasPrefix(string(uid), "watched/") {
-		s := selection{watched: true}
-		if id, ok := parseChannelUID(uid, "watched/ch/"); ok {
-			s.channelID = &id
-		}
-		return s
-	}
-	s := selection{}
-	if id, ok := parseChannelUID(uid, "unwatched/ch/"); ok {
-		s.channelID = &id
-	}
-	return s
-}
-
-func parseChannelUID(uid widget.TreeNodeID, prefix string) (int64, bool) {
-	text := string(uid)
-	if !strings.HasPrefix(text, prefix) {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(strings.TrimPrefix(text, prefix), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return id, true
+	return -1
 }
 
 func (a *App) refresh() {
@@ -336,7 +325,12 @@ func (a *App) refresh() {
 	if a.sel.channelID != nil {
 		scope = a.channelName(*a.sel.channelID)
 	}
-	a.status.SetText(fmt.Sprintf("%s — %d %s videos", scope, len(videos), kind))
+	if a.sel.watched {
+		a.viewLabel.SetText(scope + " — Watched")
+	} else {
+		a.viewLabel.SetText(scope + " — Unwatched")
+	}
+	a.status.SetText(fmt.Sprintf("%d %s videos", len(videos), kind))
 	if a.sel.channelID != nil {
 		for _, ch := range a.channels {
 			if ch.ID == *a.sel.channelID {
@@ -351,7 +345,15 @@ func (a *App) refresh() {
 	} else {
 		a.lastSync.SetText(fmt.Sprintf("%d channels", len(a.channels)))
 	}
-	a.sidebar.Refresh()
+	a.buildSidebarItems()
+	a.sidebarList.Refresh()
+	a.sidebarGuard = true
+	if idx := a.sidebarItemIndex(); idx >= 0 {
+		a.sidebarList.Select(idx)
+	} else {
+		a.sidebarList.UnselectAll()
+	}
+	a.sidebarGuard = false
 	a.videoList.Refresh()
 	a.updateButtons()
 }
@@ -432,7 +434,11 @@ func (a *App) showAddChannel() {
 				defer cancel()
 				info, err := a.source.ResolveChannel(ctx, raw)
 				if err == nil {
-					_, err = a.store.AddChannel(info.Name, info.URL)
+					var ch model.Channel
+					ch, err = a.store.AddChannel(info.Name, info.URL)
+					if err == nil && info.AvatarURL != "" {
+						_ = a.store.SetChannelAvatar(ch.ID, info.AvatarURL)
+					}
 				}
 				fyne.Do(func() {
 					if err != nil {
@@ -465,7 +471,6 @@ func (a *App) confirmDeleteChannel() {
 				return
 			}
 			a.sel = selection{}
-			a.sidebar.Select(uidAllUnwatched)
 			a.refresh()
 		}, a.window)
 }

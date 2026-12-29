@@ -16,8 +16,9 @@ import (
 )
 
 type ChannelInfo struct {
-	Name string
-	URL  string
+	Name      string
+	URL       string
+	AvatarURL string
 }
 
 type VideoInfo struct {
@@ -53,15 +54,20 @@ func (s *YtDlpSource) bin() string {
 }
 
 type singleJSON struct {
-	ID         string   `json:"id"`
-	Title      string   `json:"title"`
-	Channel    string   `json:"channel"`
-	Uploader   string   `json:"uploader"`
-	ChannelID  string   `json:"channel_id"`
-	Webpage    string   `json:"webpage_url"`
-	Duration   *float64 `json:"duration"`
-	Timestamp  *float64 `json:"timestamp"`
-	UploadDate string   `json:"upload_date"`
+	ID         string           `json:"id"`
+	Title      string           `json:"title"`
+	Channel    string           `json:"channel"`
+	Uploader   string           `json:"uploader"`
+	ChannelID  string           `json:"channel_id"`
+	Webpage    string           `json:"webpage_url"`
+	Duration   *float64         `json:"duration"`
+	Timestamp  *float64         `json:"timestamp"`
+	UploadDate string           `json:"upload_date"`
+	Thumbnails []thumbnailEntry `json:"thumbnails"`
+}
+
+type thumbnailEntry struct {
+	URL string `json:"url"`
 }
 
 func (s *YtDlpSource) ResolveChannel(ctx context.Context, rawURL string) (ChannelInfo, error) {
@@ -90,7 +96,16 @@ func (s *YtDlpSource) ResolveChannel(ctx context.Context, rawURL string) (Channe
 	if name == "" {
 		return ChannelInfo{}, errors.New("could not determine channel name")
 	}
-	return ChannelInfo{Name: name, URL: target}, nil
+	return ChannelInfo{Name: name, URL: target, AvatarURL: avatarFromThumbnails(meta.Thumbnails)}, nil
+}
+
+func avatarFromThumbnails(thumbs []thumbnailEntry) string {
+	for _, th := range thumbs {
+		if idx := strings.IndexByte(th.URL, '='); idx > 0 {
+			return th.URL[:idx] + "=s88-c-k-c0x00ffffff-no-rj"
+		}
+	}
+	return ""
 }
 
 func (s *YtDlpSource) FetchChannel(ctx context.Context, rawURL string, onItem func(int)) ([]VideoInfo, error) {
@@ -164,7 +179,7 @@ func parsePublishTime(e singleJSON) time.Time {
 			return t
 		}
 	}
-	return time.Now()
+	return time.Time{}
 }
 
 func runOutput(cmd *exec.Cmd) ([]byte, error) {

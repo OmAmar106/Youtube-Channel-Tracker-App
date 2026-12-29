@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"youtube-channel-tracker/internal/model"
 	"youtube-channel-tracker/internal/store"
@@ -24,29 +25,35 @@ func (stubSource) FetchChannel(context.Context, string, func(int)) ([]ytsource.V
 	return nil, nil
 }
 
-func TestSelectionAndFilters(t *testing.T) {
+func TestSidebarSelectionFiltersList(t *testing.T) {
 	fyneApp := test.NewApp()
 	s, err := store.Open(filepath.Join(t.TempDir(), "tracker.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	ch, err := s.AddChannel("Channel A", "https://www.youtube.com/@a/videos")
+	chA, err := s.AddChannel("Channel A", "https://www.youtube.com/@a/videos")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.UpsertVideos(ch.ID, []model.Video{
-		{YouTubeID: "a", Title: "Unwatched", PublishedAt: time.Unix(100, 0)},
-		{YouTubeID: "b", Title: "Watched", PublishedAt: time.Unix(200, 0)},
-	}); err != nil {
+	chB, err := s.AddChannel("Channel B", "https://www.youtube.com/@b/videos")
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetChannelAvatar(chA.ID, "https://yt3.googleusercontent.com/avatarA=s88-c-k-c0x00ffffff-no-rj"); err != nil {
+		t.Fatal(err)
+	}
+	s.UpsertVideos(chA.ID, []model.Video{
+		{YouTubeID: "a", Title: "A Unwatched", PublishedAt: time.Unix(100, 0)},
+		{YouTubeID: "b", Title: "A Watched", PublishedAt: time.Unix(200, 0)},
+	})
+	s.UpsertVideos(chB.ID, []model.Video{
+		{YouTubeID: "c", Title: "B Unwatched", PublishedAt: time.Unix(300, 0)},
+	})
 	videos, _ := s.ListVideos(model.VideoQuery{})
 	for _, v := range videos {
 		if v.YouTubeID == "b" {
-			if err := s.SetWatched(v.ID, true); err != nil {
-				t.Fatal(err)
-			}
+			s.SetWatched(v.ID, true)
 		}
 	}
 
@@ -61,30 +68,46 @@ func TestSelectionAndFilters(t *testing.T) {
 	}
 	a.buildUI()
 	a.refresh()
-	if got := a.childUIDs(""); len(got) != 2 {
-		t.Fatalf("root children: %v", got)
+
+	foundAvatar := false
+	for _, it := range a.sidebarItems {
+		if it.channelID == chA.ID && it.avatarURL != "" && it.avatarKey == "avatar_1" {
+			foundAvatar = true
+		}
 	}
-	if got := a.childUIDs(rootWatched); len(got) != 2 {
-		t.Fatalf("watched children: %v", got)
+	if !foundAvatar {
+		t.Fatalf("sidebar channel row missing avatar: %+v", a.sidebarItems)
 	}
 
-	a.sel = selection{}
-	a.refresh()
+	selectItem := func(watched bool, channelID int64) {
+		t.Helper()
+		for i, it := range a.sidebarItems {
+			if it.kind == "section" || it.watched != watched || it.channelID != channelID {
+				continue
+			}
+			a.sidebarList.Select(widget.ListItemID(i))
+			return
+		}
+		t.Fatalf("sidebar item not found: watched=%v channel=%d", watched, channelID)
+	}
+
+	selectItem(false, 0)
+	if a.sel.channelID != nil || len(a.videos) != 2 {
+		t.Fatalf("all unwatched: sel=%+v videos=%+v", a.sel, a.videos)
+	}
+	selectItem(false, chA.ID)
+	if a.sel.channelID == nil || *a.sel.channelID != chA.ID {
+		t.Fatalf("channel A selection: %+v", a.sel)
+	}
 	if len(a.videos) != 1 || a.videos[0].YouTubeID != "a" {
-		t.Fatalf("all unwatched: %+v", a.videos)
+		t.Fatalf("channel A videos: %+v", a.videos)
 	}
-	uid := channelUID(true, ch.ID)
-	a.sel = parseUID(uid)
-	if !a.sel.watched || a.sel.channelID == nil || *a.sel.channelID != ch.ID {
-		t.Fatalf("parsed selection: %+v", a.sel)
+	selectItem(true, chA.ID)
+	if !a.sel.watched || len(a.videos) != 1 || a.videos[0].YouTubeID != "b" {
+		t.Fatalf("channel A watched: sel=%+v videos=%+v", a.sel, a.videos)
 	}
-	a.refresh()
-	if len(a.videos) != 1 || a.videos[0].YouTubeID != "b" {
-		t.Fatalf("channel watched: %+v", a.videos)
-	}
-	a.sel = parseUID(uidAllWatched)
-	a.refresh()
-	if len(a.videos) != 1 || a.videos[0].YouTubeID != "b" {
-		t.Fatalf("all watched: %+v", a.videos)
+	selectItem(true, 0)
+	if !a.sel.watched || a.sel.channelID != nil || len(a.videos) != 1 {
+		t.Fatalf("all watched: sel=%+v videos=%+v", a.sel, a.videos)
 	}
 }

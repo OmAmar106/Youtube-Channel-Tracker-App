@@ -27,8 +27,8 @@ func TestStoreVideosWatchedAndSync(t *testing.T) {
 	}
 
 	videos := []model.Video{
-		{YouTubeID: "aaa", Title: "First Video", PublishedAt: time.Unix(1000, 0), Duration: 120},
 		{YouTubeID: "bbb", Title: "Second Video", PublishedAt: time.Unix(2000, 0), Duration: 60},
+		{YouTubeID: "aaa", Title: "First Video", PublishedAt: time.Unix(1000, 0), Duration: 120},
 	}
 	n, err := s.UpsertVideos(ch.ID, videos)
 	if err != nil || n != 2 {
@@ -62,7 +62,7 @@ func TestStoreVideosWatchedAndSync(t *testing.T) {
 		t.Fatalf("counts: %+v err=%v", ch, err)
 	}
 
-	videos[0].Title = "First Video Updated"
+	videos[1].Title = "First Video Updated"
 	if _, err := s.UpsertVideos(ch.ID, videos); err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +96,53 @@ func TestStoreVideosWatchedAndSync(t *testing.T) {
 		t.Fatalf("setting: %q err=%v", val, err)
 	}
 
+	if _, err := s.UpsertVideos(ch.ID, []model.Video{
+		{YouTubeID: "ccc", Title: "Undated"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	undated, err := s.ListVideos(model.VideoQuery{Search: "Undated"})
+	if err != nil || len(undated) != 1 || !undated[0].PublishedAt.IsZero() {
+		t.Fatalf("undated video: %+v err=%v", undated, err)
+	}
+
 	if err := s.DeleteChannel(ch.ID); err != nil {
 		t.Fatal(err)
 	}
 	all, err = s.ListVideos(model.VideoQuery{})
 	if err != nil || len(all) != 0 {
 		t.Fatalf("cascade delete failed: %d err=%v", len(all), err)
+	}
+}
+
+func TestReverseChronologicalOrder(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "order.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ch, err := s.AddChannel("Order Channel", "https://www.youtube.com/@order/videos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertVideos(ch.ID, []model.Video{
+		{YouTubeID: "newest"},
+		{YouTubeID: "middle"},
+		{YouTubeID: "oldest"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListVideos(model.VideoQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"newest", "middle", "oldest"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d videos", len(got))
+	}
+	for i, id := range want {
+		if got[i].YouTubeID != id || got[i].Position != i+1 {
+			t.Fatalf("position %d: got %q (%d), want %q (%d)", i, got[i].YouTubeID, got[i].Position, id, i+1)
+		}
 	}
 }

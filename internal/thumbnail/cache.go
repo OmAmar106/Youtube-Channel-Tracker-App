@@ -33,29 +33,36 @@ func (c *Cache) path(id string) string {
 }
 
 func (c *Cache) Request(id string, cb func(string)) {
-	if id == "" || cb == nil {
+	if id == "" {
 		return
 	}
-	if p, err := os.Stat(c.path(id)); err == nil && p.Size() > 0 {
-		cb(c.path(id))
+	c.RequestURL(fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", id), id, cb)
+}
+
+func (c *Cache) RequestURL(url, key string, cb func(string)) {
+	if url == "" || key == "" || cb == nil {
+		return
+	}
+	if p, err := os.Stat(c.path(key)); err == nil && p.Size() > 0 {
+		cb(c.path(key))
 		return
 	}
 	c.mu.Lock()
-	if waiters, ok := c.inflight[id]; ok {
-		c.inflight[id] = append(waiters, cb)
+	if waiters, ok := c.inflight[key]; ok {
+		c.inflight[key] = append(waiters, cb)
 		c.mu.Unlock()
 		return
 	}
-	c.inflight[id] = []func(string){cb}
+	c.inflight[key] = []func(string){cb}
 	c.mu.Unlock()
 
 	go func() {
 		c.sem <- struct{}{}
 		defer func() { <-c.sem }()
-		path, _ := c.download(context.Background(), id)
+		path, _ := c.download(context.Background(), url, key)
 		c.mu.Lock()
-		waiters := c.inflight[id]
-		delete(c.inflight, id)
+		waiters := c.inflight[key]
+		delete(c.inflight, key)
 		c.mu.Unlock()
 		for _, fn := range waiters {
 			fn(path)
@@ -63,16 +70,19 @@ func (c *Cache) Request(id string, cb func(string)) {
 	}()
 }
 
-func (c *Cache) download(ctx context.Context, id string) (string, error) {
-	path := c.path(id)
+func (c *Cache) download(ctx context.Context, url, key string) (string, error) {
+	path := c.path(key)
 	if info, err := os.Stat(path); err == nil && info.Size() > 0 {
 		return path, nil
 	}
 	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", id), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
 	if err != nil {
 		return "", err
 	}

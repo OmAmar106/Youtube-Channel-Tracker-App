@@ -44,8 +44,8 @@ func newVideoRow(cache *thumbnail.Cache, onOpen func(model.Video), onWatch func(
 	r.thumb.FillMode = canvas.ImageFillContain
 	r.thumb.SetMinSize(fyne.NewSize(128, 72))
 	r.title.Wrapping = fyne.TextWrapWord
-	r.title.Truncation = fyne.TextTruncateEllipsis
-	r.meta.Truncation = fyne.TextTruncateEllipsis
+	r.title.Truncation = fyne.TextTruncateClip
+	r.meta.Truncation = fyne.TextTruncateClip
 	r.open.Importance = widget.LowImportance
 	r.check.OnChanged = func(checked bool) {
 		if r.guard {
@@ -65,7 +65,10 @@ func (r *videoRow) SetVideo(v model.Video, channelName string) {
 	r.seq++
 	seq := r.seq
 	r.title.SetText(v.Title)
-	parts := []string{channelName, v.PublishedAt.Format("2 Jan 2006")}
+	parts := []string{channelName}
+	if !v.PublishedAt.IsZero() {
+		parts = append(parts, v.PublishedAt.Format("2 Jan 2006"))
+	}
 	if d := formatDuration(v.Duration); d != "" {
 		parts = append(parts, d)
 	}

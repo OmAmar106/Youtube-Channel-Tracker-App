@@ -6,6 +6,7 @@ type Channel struct {
 	ID             int64
 	Name           string
 	URL            string
+	AvatarURL      string
 	CreatedAt      time.Time
 	LastSyncedAt   *time.Time
 	UnwatchedCount int
@@ -17,6 +18,7 @@ type Video struct {
 	ChannelID     int64
 	YouTubeID     string
 	Title         string
+	Position      int
 	PublishedAt   time.Time
 	Duration      int
 	ThumbnailPath string

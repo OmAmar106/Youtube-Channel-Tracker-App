@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -459,13 +460,26 @@ func (a *App) openVideo(v model.Video) {
 		dialog.ShowError(err, a.window)
 		return
 	}
-	if err := a.fyneApp.OpenURL(u); err != nil {
-		dialog.ShowError(fmt.Errorf("open browser: %w", err), a.window)
-		return
+	if err := openURLInFirefox(u.String()); err != nil {
+		if err := a.fyneApp.OpenURL(u); err != nil {
+			dialog.ShowError(fmt.Errorf("open browser: %w", err), a.window)
+			return
+		}
 	}
 	if a.markOnOpen {
 		a.setWatched(v.ID, true)
 	}
+}
+
+// openURLInFirefox opens the URL in Firefox if the firefox binary is available,
+// regardless of the default browser. It returns nil if Firefox was launched.
+func openURLInFirefox(url string) error {
+	cmd := exec.Command("firefox", url)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	return nil
 }
 
 func (a *App) showAddChannel() {
